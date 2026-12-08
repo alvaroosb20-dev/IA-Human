@@ -27,7 +27,7 @@ export default async function handler(req, res) {
       headers: { 'xi-api-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({
         text: text.slice(0, 2500),
-        model_id: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
+        model_id: process.env.ELEVENLABS_MODEL || 'eleven_flash_v2_5', // rápido y gasta la mitad de créditos
         voice_settings: {
           stability: 0.45,
           similarity_boost: 0.8,

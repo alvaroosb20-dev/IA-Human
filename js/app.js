@@ -102,6 +102,7 @@ const splitLines = t => (t.match(/[^.!?…]+[.!?…]*\s*/g) || [t]).map(x => x.t
 // Desbloqueo de audio en iPhone: el primer sonido tiene que salir de un toque del usuario.
 let unlocked = false;
 function unlockAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
   if (head?.audioCtx?.state === 'suspended') head.audioCtx.resume().catch(() => {});
   if (unlocked || !('speechSynthesis' in window)) return;
   unlocked = true;
@@ -140,7 +141,7 @@ requestAnimationFrame(lipLoop);
 
 /* Cola de voz: cada frase se convierte en audio en cuanto está lista y suena en orden,
    así el agente empieza a hablar antes de terminar de pensar toda la respuesta. */
-let chain = Promise.resolve(), endAt = 0;
+let chain = Promise.resolve(), endAt = 0, ttsWarned = false;
 function endSpeech(tok) {
   if (tok !== token) return;
   browserPlay = null; clearMorphs(); clearTimeout(endTimer);
@@ -194,7 +195,7 @@ function sayChunk(text, tok) {
             return;
           }
         } catch (e) { console.warn('Audio falló, uso la voz del dispositivo', e); }
-      } else console.warn('TTS falló, uso la voz del dispositivo', r);
+      } else { console.warn('TTS falló, uso la voz del dispositivo', r); if (!ttsWarned) { ttsWarned = true; sys('La voz de ElevenLabs ha fallado (' + (r?.message || 'sin audio') + '). Uso la voz del iPhone. Pulsa «Diagnóstico» en Ajustes para ver el motivo.'); } }
     }
     await speakLine(text, tok);
   });
@@ -279,8 +280,13 @@ function speakLine(line, tok) {
       const g = tl.seg.find(s => s.ci >= e.charIndex);
       if (g) browserPlay.t0 = performance.now() - g.s * unitMs / cfg.rate;
     };
-    u.onend = () => { browserPlay = null; done(); };
-    u.onerror = e => { browserPlay = null; if (e.error === 'not-allowed') sys('El navegador bloqueó la voz. Toca la pantalla y vuelve a preguntar.'); done(); };
+    // Seguro anti-bloqueo: si el navegador no empieza a hablar o no avisa del final, seguimos.
+    let finished = false;
+    const fin = () => { if (finished) return; finished = true; clearTimeout(t1); clearTimeout(t2); browserPlay = null; done(); };
+    const t1 = setTimeout(() => { if (!browserPlay) { console.warn('La voz del dispositivo no arrancó'); fin(); } }, 3000);
+    const t2 = setTimeout(fin, tl.total * 110 / cfg.rate + 4000);
+    u.onend = fin;
+    u.onerror = e => { if (e.error === 'not-allowed') sys('El navegador bloqueó la voz. Toca la pantalla y vuelve a preguntar.'); fin(); };
     speechSynthesis.speak(u);
   });
 }
@@ -289,6 +295,16 @@ function speakBrowser(text, tok) {
   splitLines(text).forEach(l => { c = c.then(() => speakLine(l, tok)); });
   c.then(() => endSpeech(tok));
 }
+async function runDiag() {
+  sys('Comprobando servicios…');
+  try {
+    const r = await fetch('/api/diag', { headers: { 'x-app-key': appKey } });
+    const j = await r.json();
+    const name = { cerebro: 'Cerebro', voz: 'Voz', video: 'Vídeo' };
+    for (const k in j) sys(`${name[k] || k}: ${j[k].ok ? 'OK' : 'ERROR'}${j[k].modelo ? ' (' + j[k].modelo + ')' : ''}${j[k].ms ? ' · ' + j[k].ms + ' ms' : ''}${j[k].error ? ' · ' + j[k].error : ''}`);
+  } catch (e) { sys('No se pudo hacer el diagnóstico: ' + e.message); }
+}
+$('diagBtn').onclick = () => { closeSheets(); runDiag(); };
 $('stopBtn').onclick = () => { stopSpeech(); sys('Interrumpido.'); };
 
 /* ---------------- API ---------------- */

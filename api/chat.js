@@ -44,20 +44,23 @@ async function askAnthropic(system, messages) {
 }
 
 // Si un modelo de Gemini está saturado (pasa a menudo en el plan gratis), se prueba el siguiente.
-const GEMINI_MODELS = () => [...new Set([process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))];
-async function geminiFetch(system, messages, streaming) {
-  const body = JSON.stringify({
+// Primero los «lite»: responden mucho antes y para conversar van sobrados.
+export const GEMINI_MODELS = () => [...new Set([process.env.GEMINI_MODEL, 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+export async function geminiFetch(system, messages, streaming) {
+  const bodyFor = model => JSON.stringify({
     systemInstruction: { parts: [{ text: system }] },
     contents: messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-    generationConfig: { maxOutputTokens: 700, temperature: 0.7 },
+    // Sin «pensar» antes de hablar en los 2.5: la respuesta empieza mucho antes.
+    generationConfig: { maxOutputTokens: 700, temperature: 0.7, ...(model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingBudget: 0 } } : {}) },
   });
   let last = null;
   for (const model of GEMINI_MODELS()) {
+    const body = bodyFor(model);
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:` + (streaming ? 'streamGenerateContent?alt=sse' : 'generateContent');
     const r = await fetch(url, { method: 'POST', headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' }, body });
     if (r.ok) return r;
     last = r;
-    if (![429, 500, 503, 404].includes(r.status)) break; // clave mala, etc.: no sirve probar otro
+    if (![400, 404, 429, 500, 503].includes(r.status)) break; // clave mala, etc.: no sirve probar otro
   }
   return last;
 }
