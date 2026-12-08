@@ -379,7 +379,7 @@ async function askStream(body, onText) {
   if (!r.ok) {
     let j = {}; try { j = await r.json(); } catch {}
     const msg = String(j.error || 'Error ' + r.status);
-    throw new Error(/demand|overloaded|quota|exhausted|429|503/i.test(msg) ? 'Estoy un poco saturada ahora mismo. Prueba otra vez en unos segundos.' : msg);
+    throw new Error(/demand|overloaded|quota|exhausted|429|503|504|no responde/i.test(msg) ? 'Estoy un poco saturada ahora mismo. Prueba otra vez en unos segundos.' : msg);
   }
   if (!r.body?.getReader) { const t = await r.text(); onText(t); return t; }
   const rd = r.body.getReader(), dec = new TextDecoder();
