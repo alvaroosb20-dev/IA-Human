@@ -45,7 +45,7 @@ async function askAnthropic(system, messages) {
 
 // Si un modelo de Gemini está saturado (pasa a menudo en el plan gratis), se prueba el siguiente.
 // Primero los «lite»: responden mucho antes y para conversar van sobrados.
-export const GEMINI_MODELS = () => [...new Set([process.env.GEMINI_MODEL, 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+export const GEMINI_MODELS = () => [...new Set([process.env.GEMINI_MODEL, 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-flash-latest'].filter(Boolean))];
 export async function geminiFetch(system, messages, streaming) {
   const bodyFor = model => JSON.stringify({
     systemInstruction: { parts: [{ text: system }] },
@@ -53,16 +53,22 @@ export async function geminiFetch(system, messages, streaming) {
     // Sin «pensar» antes de hablar en los 2.5: la respuesta empieza mucho antes.
     generationConfig: { maxOutputTokens: 700, temperature: 0.7, ...(model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingBudget: 0 } } : {}) },
   });
-  let last = null;
+  let last = null; const t0 = Date.now();
   for (const model of GEMINI_MODELS()) {
     const body = bodyFor(model);
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:` + (streaming ? 'streamGenerateContent?alt=sse' : 'generateContent');
-    const r = await fetch(url, { method: 'POST', headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' }, body });
+    // Si un modelo no contesta en 7 s, pasamos al siguiente en vez de quedarnos colgados.
+    if (Date.now() - t0 > 22000) break;
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 7000);
+    let r;
+    try { r = await fetch(url, { method: 'POST', headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' }, body, signal: ctrl.signal }); }
+    catch { clearTimeout(timer); last = { ok: false, status: 504, json: async () => ({ error: { message: 'Gemini no responde (' + model + ')' } }) }; continue; }
+    clearTimeout(timer);
     if (r.ok) return r;
     last = r;
     if (![400, 404, 429, 500, 503].includes(r.status)) break; // clave mala, etc.: no sirve probar otro
   }
-  return last;
+  return last || { ok: false, status: 504, json: async () => ({ error: { message: 'Gemini no responde ahora mismo' } }) };
 }
 
 
@@ -93,7 +99,8 @@ async function streamAnswer(res, system, messages) {
   let buf = '';
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      // Si el modelo se queda callado 15 s a mitad de respuesta, cerramos con lo que haya.
+      const { value, done } = await Promise.race([reader.read(), new Promise(ok => setTimeout(() => ok({ done: true }), 15000))]);
       if (done) break;
       buf += dec.decode(value, { stream: true });
       let i;
