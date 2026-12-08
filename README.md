@@ -37,7 +37,8 @@ api/status.js     Qué servicios están configurados
 
 | Variable | Obligatoria | Para qué |
 |---|---|---|
-| `GEMINI_API_KEY` | Una de las dos | Cerebro gratis (plan gratuito de Google). Se crea en aistudio.google.com → Get API key |
+| `GROQ_API_KEY` | Recomendada | Cerebro gratis y muy rápido. Se crea en console.groq.com → API Keys |
+| `GEMINI_API_KEY` | Recomendada | Cerebro gratis (plan gratuito de Google). Se crea en aistudio.google.com → Get API key |
 | `ANTHROPIC_API_KEY` | Una de las dos | Cerebro de pago (Claude). Si están las dos, se usa esta |
 | `ELEVENLABS_API_KEY` | Para la videollamada | Voz natural. Se crea en elevenlabs.io → Developers → API Keys |
 | `SIMLI_API_KEY` | Para la videollamada | Avatar de vídeo realista. Se crea en app.simli.com → API Key |

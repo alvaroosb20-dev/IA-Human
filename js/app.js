@@ -579,7 +579,7 @@ fetch('/api/status').then(r => r.json()).then(s => {
   svc = s; syncCfgUI();
   if (s.simli && s.tts) { $('faceWrap').hidden = false; showVideoButton('▶ Iniciar videollamada'); }
   else if (s.simli && !s.tts) sys('Para la videollamada realista falta ELEVENLABS_API_KEY en Vercel.');
-  if (!s.chat) sys('Falta conectar el cerebro: añade GEMINI_API_KEY (gratis) o ANTHROPIC_API_KEY en Vercel.');
+  if (!s.chat) sys('Falta conectar el cerebro: añade GROQ_API_KEY o GEMINI_API_KEY (gratis) en Vercel.');
 }).catch(() => sys('No encuentro el servidor (/api). Esta web tiene que estar desplegada en Vercel.'));
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = fillVoices;
 $('testVoice').onclick = () => { unlockAudio(); stopSpeech(); const tok = ++token; setState('speaking'); speakBrowser(`Hola, soy ${cfg.name}. Así suena mi voz.`, tok); };
