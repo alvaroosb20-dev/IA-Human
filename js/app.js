@@ -446,7 +446,7 @@ function syncCfgUI() {
   $('urlWrap').hidden = cfg.avatar !== 'custom';
   $('licT').textContent = (AVATARS[cfg.avatar] || AVATARS.avaturn).lic;
   $('agentLabel').textContent = '· ' + cfg.name;
-  $('svcNote').textContent = `Cerebro: ${svc.chat ? 'conectado' : 'falta ANTHROPIC_API_KEY'} · Voz: ${svc.tts ? 'ElevenLabs (lip-sync exacto)' : 'voz del dispositivo (gratis)'} · Vídeo realista: ${svc.simli ? 'Simli conectado' : 'sin configurar'}.`;
+  $('svcNote').textContent = `Cerebro: ${svc.chat ? 'conectado' : 'falta GEMINI_API_KEY'} · Voz: ${svc.tts ? 'ElevenLabs (lip-sync exacto)' : 'voz del dispositivo (gratis)'} · Vídeo realista: ${svc.simli ? 'Simli conectado' : 'sin configurar'}.`;
 }
 let avatarChanged = false, faceChanged = false;
 for (const id in F) $(id).addEventListener('change', () => {
@@ -477,7 +477,7 @@ fetch('/api/status').then(r => r.json()).then(s => {
   svc = s; syncCfgUI();
   if (s.simli && s.tts) { $('faceWrap').hidden = false; showVideoButton('▶ Iniciar videollamada'); }
   else if (s.simli && !s.tts) sys('Para la videollamada realista falta ELEVENLABS_API_KEY en Vercel.');
-  if (!s.chat) sys('Falta conectar el cerebro: añade ANTHROPIC_API_KEY en Vercel (ver README).');
+  if (!s.chat) sys('Falta conectar el cerebro: añade GEMINI_API_KEY (gratis) o ANTHROPIC_API_KEY en Vercel.');
 }).catch(() => sys('No encuentro el servidor (/api). Esta web tiene que estar desplegada en Vercel.'));
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = fillVoices;
 $('testVoice').onclick = () => { unlockAudio(); stopSpeech(); const tok = ++token; setState('speaking'); speakBrowser(`Hola, soy ${cfg.name}. Así suena mi voz.`, tok); };
