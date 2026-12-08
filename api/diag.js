@@ -24,7 +24,7 @@ export default async function handler(req, res) {
   });
   await t('voz Gemini (respaldo)', async () => {
     if (!process.env.GEMINI_API_KEY) throw new Error('Falta GEMINI_API_KEY');
-    const r = await geminiTts('Hola.', 'F', true);
+    const r = await geminiTts('Hola, soy tu asistente. ¿En qué te puedo ayudar hoy?', 'F', true);
     return { bytes: Math.round(r.audio_base64.length * .75) };
   });
   await t('video', async () => {

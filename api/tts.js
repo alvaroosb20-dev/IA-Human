@@ -2,10 +2,26 @@ import { checkAuth } from './_auth.js';
 
 // Voz del agente. Primero ElevenLabs; si falla o no hay clave, la voz de Gemini (Google, plan gratis).
 // Devuelve audio en base64 y el tiempo de cada letra, que el frontend convierte en visemas.
-const DEFAULT_VOICES = {
-  F: '21m00Tcm4TlvDq8ikWAM', // Rachel (voz prediseñada de ElevenLabs)
-  M: 'pNInz6obpgDQGcFmaJgB', // Adam (voz prediseñada de ElevenLabs)
-};
+// Las cuentas gratis de ElevenLabs solo pueden usar por API las voces de su cuenta (no las de la biblioteca).
+// Por eso, si no se indica una voz, se busca automáticamente una de la cuenta.
+let voiceCache = null;
+async function pickElevenVoice(g) {
+  const env = g === 'M' ? process.env.ELEVENLABS_VOICE_M : process.env.ELEVENLABS_VOICE_F;
+  if (env) return env;
+  if (!voiceCache) {
+    const r = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': process.env.ELEVENLABS_API_KEY } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j?.detail?.message || 'No se pudo leer la lista de voces');
+    voiceCache = j.voices || [];
+  }
+  const want = g === 'M' ? 'male' : 'female';
+  const usable = voiceCache.filter(v => ['premade', 'default', 'cloned', 'generated', 'professional'].includes(v.category) || !v.sharing);
+  const pick = usable.find(v => (v.labels?.gender || '').toLowerCase() === want && /spanish|español|es\b/i.test(JSON.stringify(v.labels || {})))
+    || usable.find(v => (v.labels?.gender || '').toLowerCase() === want)
+    || usable[0] || voiceCache[0];
+  if (!pick) throw new Error('Tu cuenta de ElevenLabs no tiene voces disponibles');
+  return pick.voice_id;
+}
 const GEMINI_VOICES = { F: 'Kore', M: 'Puck' };
 
 export default async function handler(req, res) {
@@ -29,7 +45,7 @@ export default async function handler(req, res) {
 }
 
 export async function eleven(text, g, speed, pcm) {
-  const voice = g === 'M' ? (process.env.ELEVENLABS_VOICE_M || DEFAULT_VOICES.M) : (process.env.ELEVENLABS_VOICE_F || DEFAULT_VOICES.F);
+  const voice = await pickElevenVoice(g);
   const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}/with-timestamps?output_format=${pcm ? 'pcm_16000' : 'mp3_44100_128'}`, {
     method: 'POST',
     headers: { 'xi-api-key': process.env.ELEVENLABS_API_KEY, 'content-type': 'application/json' },
@@ -51,12 +67,13 @@ export async function eleven(text, g, speed, pcm) {
 export async function geminiTts(text, g, pcm) {
   const models = [...new Set([process.env.GEMINI_TTS_MODEL, 'gemini-2.5-flash-preview-tts', 'gemini-2.5-flash-tts', 'gemini-2.5-pro-preview-tts'].filter(Boolean))];
   let lastErr = 'sin respuesta';
-  for (const model of models) {
+  const tries = models.flatMap(m => [m, m]); // cada modelo se intenta dos veces: a veces responde sin audio
+  for (const model of tries) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: 'Lee en voz alta, con tono cálido y natural: ' + text.slice(0, 2000) }] }],
+        contents: [{ parts: [{ text: text.slice(0, 2000) }] }],
         generationConfig: {
           responseModalities: ['AUDIO'],
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env['GEMINI_VOICE_' + g] || GEMINI_VOICES[g] } } },
@@ -74,8 +91,8 @@ export async function geminiTts(text, g, pcm) {
       const audio = pcm ? pcmBuf : wav(pcmBuf, outRate);
       return { audio_base64: audio.toString('base64'), alignment: estimateAlignment(text, seconds), provider: 'gemini' };
     }
-    lastErr = j?.error?.message || 'HTTP ' + r.status;
-    if (![400, 404, 429, 500, 503].includes(r.status)) break;
+    lastErr = j?.error?.message || (r.ok ? 'respuesta sin audio' : 'HTTP ' + r.status);
+    if (!r.ok && ![400, 404, 429, 500, 503].includes(r.status)) break;
   }
   throw new Error(lastErr);
 }
