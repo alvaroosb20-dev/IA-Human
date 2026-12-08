@@ -19,7 +19,7 @@ const AVATARS = {
   custom:    { name: 'Mi avatar (URL)', url: '', body: 'F', lic: 'Un .glb con blendshapes ARKit y visemas Oculus (p. ej. exportado de Avaturn).' },
 };
 const CREATOR = 'Mi creador es Álvaro Santana Bencomo, de Santa Cruz de Tenerife. Es emprendedor independiente y desarrollador web freelance: con su marca Desarrollo Web (Instagram @desarrolladorweb2026) crea páginas web para negocios de toda España, como restaurantes, estudios de tatuaje, gimnasios o talleres. También desarrolla sus propios proyectos de comercio electrónico, branding, apps y productos digitales. Es autodidacta y trabaja todo desde su iPhone.';
-const DEF = { face: 'bf13113a-355a-4d97-8b90-4edccd1da7b2', creator: CREATOR, dvoice: '', avatar: 'avaturn', url: '', name: 'Nova', persona: 'cercana', custom: '', gender: 'F', lang: 'es', rate: 1, tone: 'calido', formal: 'tu' };
+const DEF = { face: '80459b57-2d66-4ca7-8682-59e1c649bc53', creator: CREATOR, dvoice: '', avatar: 'avaturn', url: '', name: 'Nova', persona: 'cercana', custom: '', gender: 'F', lang: 'es', rate: 1, tone: 'calido', formal: 'tu' };
 const cfg = Object.assign({}, DEF, store.get('cfg', {}));
 let docs = store.get('docs', []);
 let hist = store.get('hist', []);
@@ -138,6 +138,9 @@ function lipLoop(now) {
 }
 requestAnimationFrame(lipLoop);
 
+/* Cola de voz: cada frase se convierte en audio en cuanto está lista y suena en orden,
+   así el agente empieza a hablar antes de terminar de pensar toda la respuesta. */
+let chain = Promise.resolve(), endAt = 0;
 function endSpeech(tok) {
   if (tok !== token) return;
   browserPlay = null; clearMorphs(); clearTimeout(endTimer);
@@ -147,7 +150,7 @@ function endSpeech(tok) {
 }
 function stopSpeech() {
   token++;
-  browserPlay = null; clearTimeout(endTimer);
+  browserPlay = null; clearTimeout(endTimer); chain = Promise.resolve(); endAt = 0;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   try { head?.stopSpeaking?.(); } catch {}
   V.clear();
@@ -155,49 +158,57 @@ function stopSpeech() {
   if (chatCtrl) { chatCtrl.abort(); chatCtrl = null; }
   if (state === 'speaking' || state === 'thinking') setState('idle');
 }
-
-async function speak(text, emo) {
+function beginSpeech(tok, emo) {
+  if (tok !== token) return;
+  chain = Promise.resolve(); endAt = 0;
+  setState('speaking'); setEmotion(emo, true);
+}
+const voiceMode = () => V.isActive() ? 'video' : (svc.tts && avatarReady ? 'eleven' : 'browser');
+function sayChunk(text, tok) {
+  text = (text || '').trim();
+  if (!text || tok !== token) return;
+  const m = voiceMode();
+  // El audio de cada frase se pide ya, en paralelo; se reproduce cuando le toca.
+  const pre = m === 'browser' ? null
+    : api('/api/tts', { text, gender: cfg.gender, speed: cfg.rate, ...(m === 'video' ? { format: 'pcm' } : {}) }).catch(e => e);
+  chain = chain.then(async () => {
+    if (tok !== token) return;
+    if (pre) {
+      const r = await pre;
+      if (tok !== token) return;
+      if (!(r instanceof Error) && r.audio_base64) {
+        try {
+          const bytes = Uint8Array.from(atob(r.audio_base64), c => c.charCodeAt(0));
+          let dur;
+          if (m === 'video' && V.isActive()) { V.sendPcm(bytes); dur = bytes.length / 32000 * 1000; }
+          else if (m === 'eleven') {
+            const audio = await head.audioCtx.decodeAudioData(bytes.buffer);
+            if (tok !== token) return;
+            head.speakAudio({ audio, ...alignmentToLipsync(r.alignment || {}) }, { lipsyncLang: 'en' });
+            dur = audio.duration * 1000;
+          }
+          if (dur) {
+            const now = performance.now(), start = Math.max(now, endAt);
+            endAt = start + dur;
+            setTimeout(() => { if (tok === token) $('caption').textContent = text; }, Math.max(0, start - now));
+            return;
+          }
+        } catch (e) { console.warn('Audio falló, uso la voz del dispositivo', e); }
+      } else console.warn('TTS falló, uso la voz del dispositivo', r);
+    }
+    await speakLine(text, tok);
+  });
+}
+function finishSpeech(tok) {
+  chain = chain
+    .then(() => new Promise(ok => { endTimer = setTimeout(ok, Math.max(0, endAt - performance.now()) + 500); }))
+    .then(() => endSpeech(tok));
+}
+function speak(text, emo) {
   const tok = ++token;
-  setState('speaking');
-  setEmotion(emo, true);
-  if (V.isActive()) {
-    try { await speakVideo(text, tok); return; }
-    catch (e) { console.warn('Vídeo falló, uso el avatar 3D', e); if (tok !== token) return; }
-  }
-  if (svc.tts) {
-    try { await speakEleven(text, tok); return; }
-    catch (e) { console.warn('ElevenLabs falló, uso la voz del navegador', e); if (tok !== token) return; }
-  }
-  speakBrowser(text, tok);
-}
-
-async function speakEleven(text, tok) {
-  $('caption').textContent = '…';
-  const r = await api('/api/tts', { text, gender: cfg.gender, speed: cfg.rate });
-  if (tok !== token) return;
-  const bin = Uint8Array.from(atob(r.audio_base64), c => c.charCodeAt(0));
-  const audio = await head.audioCtx.decodeAudioData(bin.buffer);
-  if (tok !== token) return;
-  const ls = alignmentToLipsync(r.alignment || {});
-  $('caption').textContent = text.length > 220 ? text.slice(0, 220) + '…' : text;
-  head.speakAudio({ audio, ...ls }, { lipsyncLang: 'en' });
-  endTimer = setTimeout(() => endSpeech(tok), audio.duration * 1000 + 400);
-}
-
-const QUALITY = /premium|enhanced|mejorad|natural|neural/i;
-function voicesFor() {
-  if (!('speechSynthesis' in window)) return [];
-  return speechSynthesis.getVoices().filter(v => v.lang && v.lang.toLowerCase().startsWith(cfg.lang))
-    .sort((a, b) => (QUALITY.test(b.name) ? 1 : 0) - (QUALITY.test(a.name) ? 1 : 0));
-}
-async function speakVideo(text, tok) {
-  $('caption').textContent = '…';
-  const r = await api('/api/tts', { text, gender: cfg.gender, speed: cfg.rate, format: 'pcm' });
-  if (tok !== token) return;
-  const bytes = Uint8Array.from(atob(r.audio_base64), c => c.charCodeAt(0));
-  $('caption').textContent = text.length > 220 ? text.slice(0, 220) + '…' : text;
-  V.sendPcm(bytes);
-  endTimer = setTimeout(() => endSpeech(tok), bytes.length / 32000 * 1000 + 700);
+  beginSpeech(tok, emo);
+  splitLines(text).forEach(l => sayChunk(l, tok));
+  finishSpeech(tok);
 }
 
 /* Videollamada realista: se arranca con un toque (el navegador lo exige) y se corta sola si no se usa. */
@@ -207,9 +218,10 @@ async function startVideoCall() {
   try {
     await V.startVideo({
       faceId: cfg.face, api, video: $('simliVideo'), audio: $('simliAudio'),
-      onStop: () => { $('simliVideo').hidden = true; showVideoButton('▶ Reanudar videollamada'); },
+      onStop: () => { $('simliVideo').hidden = true; $('faceBtn').hidden = true; showVideoButton('▶ Reanudar videollamada'); },
     });
-    $('simliVideo').hidden = false; $('vStart').hidden = true;
+    $('simliVideo').hidden = false; $('vStart').hidden = true; $('faceBtn').hidden = false;
+    setTimeout(() => speak(`Hola, soy ${cfg.name}. ¿En qué te puedo ayudar hoy?`, 'alegria'), 600);
   } catch (e) {
     sys('No se pudo iniciar la videollamada: ' + (e.message || e) + '. Sigo con el avatar 3D.');
     showVideoButton('▶ Reintentar videollamada');
@@ -217,6 +229,15 @@ async function startVideoCall() {
 }
 function showVideoButton(t) { const b = $('vStart'); b.textContent = t; b.disabled = false; b.hidden = false; }
 $('vStart').onclick = startVideoCall;
+// Prueba otra cara al momento: corta la sesión y abre otra con la siguiente de la lista.
+$('faceBtn').onclick = async () => {
+  const ids = Object.keys(V.FACES);
+  cfg.face = ids[(ids.indexOf(cfg.face) + 1) % ids.length]; store.set('cfg', cfg);
+  stopSpeech(); $('faceBtn').hidden = true;
+  await V.stopVideo(); $('simliVideo').hidden = true;
+  sys('Cara: ' + V.FACES[cfg.face]);
+  startVideoCall();
+};
 
 function pickVoice() {
   const vs = voicesFor();
@@ -232,14 +253,12 @@ function fillVoices() {
   for (const v of vs) { const o = document.createElement('option'); o.value = v.voiceURI; o.textContent = `${v.name} (${v.lang})`; sel.appendChild(o); }
   sel.value = cfg.dvoice || '';
 }
-function speakBrowser(text, tok) {
-  if (!('speechSynthesis' in window)) { sys('Este navegador no tiene voz. La respuesta queda escrita.'); endSpeech(tok); return; }
-  const lines = splitLines(text);
-  let k = 0, lineStart = 0, prevTl = null;
-  const next = () => {
-    if (tok !== token) return;
-    if (k >= lines.length) { endSpeech(tok); return; }
-    const line = lines[k++], tl = textTimeline(line), u = new SpeechSynthesisUtterance(line);
+let lineStart = 0, prevTl = null, lineCount = 0;
+function speakLine(line, tok) {
+  return new Promise(done => {
+    if (tok !== token) return done();
+    if (!('speechSynthesis' in window)) { $('caption').textContent = line; return done(); }
+    const tl = textTimeline(line), u = new SpeechSynthesisUtterance(line);
     u.lang = { es: 'es-ES', en: 'en-US', fr: 'fr-FR', de: 'de-DE', it: 'it-IT', pt: 'pt-PT' }[cfg.lang];
     u.rate = cfg.rate; const v = pickVoice(); if (v) u.voice = v;
     u.onstart = () => {
@@ -248,23 +267,27 @@ function speakBrowser(text, tok) {
       // Autocalibración: ajusta la velocidad estimada con la duración real de la frase anterior.
       if (prevTl && lineStart) {
         const real = now - lineStart, pred = prevTl.total * unitMs / cfg.rate;
-        if (real > 300) unitMs = Math.max(45, Math.min(110, unitMs * (.6 + .4 * Math.max(.6, Math.min(1.6, real / pred)))));
+        if (real > 300 && real < 30000) unitMs = Math.max(45, Math.min(110, unitMs * (.6 + .4 * Math.max(.6, Math.min(1.6, real / pred)))));
       }
-      lineStart = now; prevTl = tl;
+      lineStart = now; prevTl = tl; lineCount++;
       browserPlay = { tl, t0: now, i: 0 };
       $('caption').textContent = line;
-      if (k > 1 && k % 2 === 0 && head && avatarReady) try { head.playGesture(['side', 'index', 'handup'][k % 3], 2); } catch {}
+      if (lineCount % 2 === 0 && head && avatarReady) try { head.playGesture(['side', 'index', 'handup'][lineCount % 3], 2); } catch {}
     };
     u.onboundary = e => {
       if (!browserPlay || tok !== token) return;
       const g = tl.seg.find(s => s.ci >= e.charIndex);
       if (g) browserPlay.t0 = performance.now() - g.s * unitMs / cfg.rate;
     };
-    u.onend = next;
-    u.onerror = e => { if (e.error === 'not-allowed') { sys('El navegador bloqueó la voz. Toca la pantalla y vuelve a preguntar.'); endSpeech(tok); } else next(); };
+    u.onend = () => { browserPlay = null; done(); };
+    u.onerror = e => { browserPlay = null; if (e.error === 'not-allowed') sys('El navegador bloqueó la voz. Toca la pantalla y vuelve a preguntar.'); done(); };
     speechSynthesis.speak(u);
-  };
-  next();
+  });
+}
+function speakBrowser(text, tok) {
+  let c = Promise.resolve();
+  splitLines(text).forEach(l => { c = c.then(() => speakLine(l, tok)); });
+  c.then(() => endSpeech(tok));
 }
 $('stopBtn').onclick = () => { stopSpeech(); sys('Interrumpido.'); };
 
@@ -322,6 +345,46 @@ function parse(t) {
 }
 
 let busy = false, chatCtrl = null;
+
+// Lee la respuesta del cerebro a medida que llega (streaming).
+async function askStream(body, onText) {
+  chatCtrl = new AbortController();
+  const r = await fetch('/api/chat', {
+    method: 'POST', signal: chatCtrl.signal,
+    headers: { 'content-type': 'application/json', 'x-app-key': appKey },
+    body: JSON.stringify({ ...body, stream: true }),
+  });
+  if (r.status === 401) { askPassword(); throw Object.assign(new Error('Hace falta la contraseña'), { code: 'auth' }); }
+  if (!r.ok) { let j = {}; try { j = await r.json(); } catch {} throw new Error(j.error || 'Error ' + r.status); }
+  if (!r.body?.getReader) { const t = await r.text(); onText(t); return t; }
+  const rd = r.body.getReader(), dec = new TextDecoder();
+  let full = '';
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (done) break;
+    full += dec.decode(value, { stream: true });
+    onText(full);
+  }
+  return full;
+}
+function parseLive(t) {
+  const s = t.replace(/^\s+/, '');
+  if (s.startsWith('[') && !s.includes(']') && s.length < 30) return null; // aún llega la etiqueta de emoción
+  return parse(t);
+}
+// Corta frases completas; la primera puede ser corta para empezar a hablar cuanto antes.
+function takeChunks(body, from, first, final) {
+  const out = []; let start = from;
+  const re = /[.!?…]+(?=\s)/g; re.lastIndex = from;
+  let m;
+  while ((m = re.exec(body))) {
+    const end = m.index + m[0].length, piece = body.slice(start, end).trim();
+    if (piece.length >= (first && !out.length ? 12 : 45)) { out.push(piece); start = end; }
+  }
+  if (final) { const rest = body.slice(start).trim(); if (rest) out.push(rest); start = body.length; }
+  return { out, next: start };
+}
+
 async function send(q) {
   q = q.trim(); if (!q || busy) return;
   unlockAudio(); stopSpeech();
@@ -329,18 +392,31 @@ async function send(q) {
   addMsg('u', q); hist.push({ r: 'u', t: q }); store.set('hist', hist.slice(-60));
   setState('thinking');
   const bub = addMsg('a', '…');
-  const myTok = token;
+  const tok = token;
+  let started = false, spoken = 0, live = null;
+  const feed = final => {
+    if (!live || tok !== token) return;
+    if (!started) { started = true; beginSpeech(tok, live.emo); }
+    const { out, next } = takeChunks(live.body, spoken, spoken === 0, final);
+    spoken = next; out.forEach(c => sayChunk(c, tok));
+  };
   try {
-    const r = await api('/api/chat', { system: buildSystem(q), messages: buildMessages() });
-    const { emo, body } = parse(r.text || '');
-    const text = body || 'No he podido generar una respuesta.';
+    const full = await askStream({ system: buildSystem(q), messages: buildMessages() }, t => {
+      const p = parseLive(t); if (!p) return;
+      live = p; bub.textContent = p.body || '…'; $('log').scrollTop = 1e9;
+      feed(false);
+    });
+    live = parse(full || '');
+    const text = live.body || 'No he podido generar una respuesta.';
+    if (!live.body) live.body = text;
     bub.textContent = text;
     hist.push({ r: 'a', t: text }); store.set('hist', hist.slice(-60));
-    if (myTok === token) speak(text, emo);
+    feed(true);
+    if (tok === token) finishSpeech(tok);
   } catch (e) {
-    bub.textContent = e.code === 'auth' ? 'Esta web necesita contraseña.' : 'No he podido responder: ' + e.message;
-    setState('idle'); setEmotion('preocupacion');
-  } finally { busy = false; $('send').disabled = false; }
+    if (e.name === 'AbortError') { bub.textContent = bub.textContent === '…' ? '(interrumpido)' : bub.textContent; }
+    else { bub.textContent = e.code === 'auth' ? 'Esta web necesita contraseña.' : 'No he podido responder: ' + e.message; setState('idle'); setEmotion('preocupacion'); }
+  } finally { busy = false; $('send').disabled = false; chatCtrl = null; }
 }
 
 /* ---------------- chat ---------------- */
