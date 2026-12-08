@@ -1,0 +1,6 @@
+{
+  "name": "ai-human",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" }
+}
