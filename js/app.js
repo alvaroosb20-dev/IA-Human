@@ -355,7 +355,11 @@ async function askStream(body, onText) {
     body: JSON.stringify({ ...body, stream: true }),
   });
   if (r.status === 401) { askPassword(); throw Object.assign(new Error('Hace falta la contraseña'), { code: 'auth' }); }
-  if (!r.ok) { let j = {}; try { j = await r.json(); } catch {} throw new Error(j.error || 'Error ' + r.status); }
+  if (!r.ok) {
+    let j = {}; try { j = await r.json(); } catch {}
+    const msg = String(j.error || 'Error ' + r.status);
+    throw new Error(/demand|overloaded|quota|exhausted|429|503/i.test(msg) ? 'Estoy un poco saturada ahora mismo. Prueba otra vez en unos segundos.' : msg);
+  }
   if (!r.body?.getReader) { const t = await r.text(); onText(t); return t; }
   const rd = r.body.getReader(), dec = new TextDecoder();
   let full = '';

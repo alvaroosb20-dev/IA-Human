@@ -20,7 +20,12 @@ export default async function handler(req, res) {
 
   try {
     if (process.env.ANTHROPIC_API_KEY) return res.status(200).json({ text: await askAnthropic(sys, clean) });
-    if (process.env.GEMINI_API_KEY) return res.status(200).json({ text: await askGemini(sys, clean) });
+    if (process.env.GEMINI_API_KEY) {
+      const r = await geminiFetch(sys, clean, false);
+      const j = await r.json();
+      if (!r.ok) throw new Error(j?.error?.message || 'Error de Gemini');
+      return res.status(200).json({ text: (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('') });
+    }
     return res.status(500).json({ error: 'Falta GEMINI_API_KEY (gratis) o ANTHROPIC_API_KEY en Vercel' });
   } catch (e) {
     return res.status(502).json({ error: e.message || 'Error del cerebro' });
@@ -38,21 +43,25 @@ async function askAnthropic(system, messages) {
   return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
 }
 
-async function askGemini(system, messages) {
-  const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-      generationConfig: { maxOutputTokens: 700, temperature: 0.7 },
-    }),
+// Si un modelo de Gemini está saturado (pasa a menudo en el plan gratis), se prueba el siguiente.
+const GEMINI_MODELS = () => [...new Set([process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))];
+async function geminiFetch(system, messages, streaming) {
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+    generationConfig: { maxOutputTokens: 700, temperature: 0.7 },
   });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j?.error?.message || 'Error de Gemini');
-  return (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  let last = null;
+  for (const model of GEMINI_MODELS()) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:` + (streaming ? 'streamGenerateContent?alt=sse' : 'generateContent');
+    const r = await fetch(url, { method: 'POST', headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' }, body });
+    if (r.ok) return r;
+    last = r;
+    if (![429, 500, 503, 404].includes(r.status)) break; // clave mala, etc.: no sirve probar otro
+  }
+  return last;
 }
+
 
 // Streaming: va mandando el texto al navegador según lo genera el modelo, para que el avatar empiece a hablar antes.
 async function streamAnswer(res, system, messages) {
@@ -66,16 +75,7 @@ async function streamAnswer(res, system, messages) {
       });
       pick = j => (j.type === 'content_block_delta' && j.delta?.text) || '';
     } else {
-      const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
-        method: 'POST',
-        headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-          generationConfig: { maxOutputTokens: 700, temperature: 0.7 },
-        }),
-      });
+      r = await geminiFetch(system, messages, true);
       pick = j => (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
     }
   } catch {
