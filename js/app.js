@@ -195,7 +195,7 @@ function sayChunk(text, tok) {
             return;
           }
         } catch (e) { console.warn('Audio falló, uso la voz del dispositivo', e); }
-      } else { console.warn('TTS falló, uso la voz del dispositivo', r); if (!ttsWarned) { ttsWarned = true; sys('La voz de ElevenLabs ha fallado (' + (r?.message || 'sin audio') + '). Uso la voz del iPhone. Pulsa «Diagnóstico» en Ajustes para ver el motivo.'); } }
+      } else { console.warn('TTS falló, uso la voz del dispositivo', r); if (!ttsWarned) { ttsWarned = true; sys('La voz ha fallado (' + (r?.message || 'sin audio') + '). Uso la voz del iPhone y compruebo los servicios…'); runDiag(); } }
     }
     await speakLine(text, tok);
   });
@@ -216,12 +216,16 @@ function speak(text, emo) {
 async function startVideoCall() {
   $('vStart').disabled = true; $('vStart').textContent = 'Conectando…';
   unlockAudio();
+  // iPhone: el audio solo puede arrancar dentro del toque del usuario; lo «despertamos» ya.
+  const a = $('simliAudio'); a.muted = false; a.volume = 1; a.play().catch(() => {});
   try {
     await V.startVideo({
       faceId: cfg.face, api, video: $('simliVideo'), audio: $('simliAudio'),
       onStop: () => { $('simliVideo').hidden = true; $('faceBtn').hidden = true; showVideoButton('▶ Reanudar videollamada'); },
     });
     $('simliVideo').hidden = false; $('vStart').hidden = true; $('faceBtn').hidden = false;
+    $('simliVideo').play().catch(() => {});
+    a.play().catch(() => { $('soundBtn').hidden = false; });
     setTimeout(() => speak(`Hola, soy ${cfg.name}. ¿En qué te puedo ayudar hoy?`, 'alegria'), 600);
   } catch (e) {
     sys('No se pudo iniciar la videollamada: ' + (e.message || e) + '. Sigo con el avatar 3D.');
@@ -230,6 +234,7 @@ async function startVideoCall() {
 }
 function showVideoButton(t) { const b = $('vStart'); b.textContent = t; b.disabled = false; b.hidden = false; }
 $('vStart').onclick = startVideoCall;
+$('soundBtn').onclick = () => { const a = $('simliAudio'); a.muted = false; a.play().then(() => { $('soundBtn').hidden = true; }).catch(e => sys('El iPhone no deja reproducir el sonido: ' + e.message)); unlockAudio(); };
 // Prueba otra cara al momento: corta la sesión y abre otra con la siguiente de la lista.
 $('faceBtn').onclick = async () => {
   const ids = Object.keys(V.FACES);
@@ -309,7 +314,7 @@ $('stopBtn').onclick = () => { stopSpeech(); sys('Interrumpido.'); };
 
 /* ---------------- API ---------------- */
 async function api(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-app-key': appKey }, body: JSON.stringify(body) });
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-app-key': appKey }, body: JSON.stringify(body), signal: AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined });
   let j = {}; try { j = await r.json(); } catch {}
   if (r.status === 401) { askPassword(); throw Object.assign(new Error('Hace falta la contraseña'), { code: 'auth' }); }
   if (!r.ok) throw new Error(j.error || 'Error ' + r.status);
@@ -399,7 +404,7 @@ function takeChunks(body, from, first, final) {
   let m;
   while ((m = re.exec(body))) {
     const end = m.index + m[0].length, piece = body.slice(start, end).trim();
-    if (piece.length >= (first && !out.length ? 12 : 45)) { out.push(piece); start = end; }
+    if (piece.length >= (first && !out.length ? 12 : 280)) { out.push(piece); start = end; }
   }
   if (final) { const rest = body.slice(start).trim(); if (rest) out.push(rest); start = body.length; }
   return { out, next: start };
@@ -414,6 +419,7 @@ async function send(q) {
   const bub = addMsg('a', '…');
   const tok = token;
   let started = false, spoken = 0, live = null;
+  const slow = setTimeout(() => { if (tok === token && state === 'thinking') sys('Está tardando más de lo normal…'); }, 12000);
   const feed = final => {
     if (!live || tok !== token) return;
     if (!started) { started = true; beginSpeech(tok, live.emo); }
@@ -436,7 +442,7 @@ async function send(q) {
   } catch (e) {
     if (e.name === 'AbortError') { bub.textContent = bub.textContent === '…' ? '(interrumpido)' : bub.textContent; }
     else { bub.textContent = e.code === 'auth' ? 'Esta web necesita contraseña.' : 'No he podido responder: ' + e.message; setState('idle'); setEmotion('preocupacion'); }
-  } finally { busy = false; $('send').disabled = false; chatCtrl = null; }
+  } finally { clearTimeout(slow); busy = false; $('send').disabled = false; chatCtrl = null; }
 }
 
 /* ---------------- chat ---------------- */
